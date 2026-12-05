@@ -12,8 +12,6 @@ library(units)
 library(data.table)
 library(purrr)
 
-# Note: this script loads its own data rather than sourcing 14_00_LoadData.R
-
 #### Read in data ####
 # California ecoregions
 ecoregions <- read_sf("Data_Raw/Spatial/Jepson_Ecoregions/jepson.shp") %>%
@@ -257,19 +255,19 @@ run_validation_flowerVisitation <- function(interactions_witheco,
   # 10. Count reasons for non-recovery
   n_removed_forbidden <- spatialInteractions_toRemove %>%
     anti_join(potential_pairs_validation,
-              by = c("sourceTaxonName_harm")) %>%
+              by = c("sourceTaxonName_harm", "targetTaxonGenusName")) %>%
     nrow()
   
   n_removed_below_threshold <- spatialInteractions_toRemove %>%
-    semi_join(potential_pairs_validation, 
-              by = c("sourceTaxonName_harm")) %>%
+    semi_join(potential_pairs_validation,
+              by = c("sourceTaxonName_harm", "targetTaxonGenusName")) %>%
     anti_join(filtered_interactions,
               by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE")) %>%
     nrow()
   
   # 10b. Per-interaction reason (for completeness-binned pie charts downstream)
   removed_forbidden_ids <- spatialInteractions_toRemove %>%
-    anti_join(potential_pairs_validation, by = c("sourceTaxonName_harm"))
+    anti_join(potential_pairs_validation, by = c("sourceTaxonName_harm", "targetTaxonGenusName"))
   
   removed_interactions_with_reason <- spatialInteractions_toRemove %>%
     mutate(
@@ -347,7 +345,6 @@ run_validation_flowerVisitation <- function(interactions_witheco,
       actual_recovery_prop = actual_recovery_prop,
       n_removed_forbidden = n_removed_forbidden,
       n_removed_below_threshold = n_removed_below_threshold,
-      removed_interactions_with_reason = removed_interactions_with_reason,
       null1_mean_prop = mean(null_1_props),
       null1_sd_prop = sd(null_1_props),
       null1_beats_actual_prop = null_1_beats_actual,
@@ -355,6 +352,7 @@ run_validation_flowerVisitation <- function(interactions_witheco,
       null2_sd_prop = sd(null_2_props, na.rm = TRUE),
       null2_beats_actual_prop = null_2_beats_actual
     ),
+    removed_interactions_with_reason = removed_interactions_with_reason,
     null_1_props = null_1_props,
     null_2_props = null_2_props,
     removed_interactions = spatialInteractions_toRemove,
@@ -426,6 +424,136 @@ validation_results_flowerVisitation <- run_multiple_validation_flowerVisitation(
 saveRDS(validation_results_flowerVisitation, "Data_Clean/Validation/interaction_validation_results.rds")
 
 validation_results_flowerVisitation <- readRDS("Data_Clean/Validation/interaction_validation_results.rds")
+
+#### Calculate pseudo-precision of withheld interactions ####
+# See Kampe et al. 2026, MEE, doi:10.1111/2041-210x.70368
+# Here, we use interactionScore (spatial x temporal plausibility) in place of posterior probabilities
+# pseudo-precision = mean(score among held-out true interactions) / mean(score overall)
+# Desirable range: (1, 1/true_prevalence); 1 = no discrimination from random and the larger the bette
+compute_pseudo_precision_flowerVisitation <- function(interactions_witheco,
+                                                      predictions_visitsFlowersOf,
+                                                      spatialInteractions_unique_visitsFlowersOf,
+                                                      plant_checklist,
+                                                      pollinator_checklists,
+                                                      validation_prop = 0.2,
+                                                      seed = NULL,
+                                                      score_col = "interactionScore") {
+  
+  if (!is.null(seed)) set.seed(seed)
+  
+  # Potential pairs (pol species - plant genus)
+  potential_pairs <- predictions_visitsFlowersOf %>%
+    dplyr::select(sourceTaxonName_harm, targetTaxonGenusName) %>%
+    distinct()
+  
+  # Draw the same validation set as the original run since using same seed
+  spatialInteractions_toRemove <- spatialInteractions_unique_visitsFlowersOf %>%
+    slice_sample(prop = validation_prop)
+  
+  # Remove validation set from training data
+  interactions_filteredValidation <- interactions_witheco %>%
+    filter(interactionTypeName == "visitsFlowersOf") %>%
+    anti_join(spatialInteractions_toRemove,
+              by = c("sourceTaxonGenusName", "targetTaxonGenusName",
+                     "sourceTaxonSpeciesName", "targetTaxonSpeciesName",
+                     "JEPCODE"))
+  
+  # Which potential pairs remain allowed after removal
+  ints_pol_plantgenera_filteredValidation <- interactions_filteredValidation %>%
+    dplyr::select(targetTaxonGenusName, sourceTaxonName_harm) %>%
+    filter(str_count(sourceTaxonName_harm, "\\S+") >= 2) %>%
+    mutate(sourceTaxonName_harm = word(sourceTaxonName_harm, 1, 2))
+  
+  ints_pol_plantgenera_checklist_filteredValidation <- ints_pol_plantgenera_filteredValidation %>%
+    filter(sourceTaxonName_harm %in% pollinator_checklists$genus_species &
+             targetTaxonGenusName %in% plant_checklist$genus) %>%
+    unique()
+  
+  potential_pairs_validation <- semi_join(potential_pairs,
+                                          ints_pol_plantgenera_checklist_filteredValidation,
+                                          by = c("sourceTaxonName_harm", "targetTaxonGenusName"))
+  
+  # Note which predictions are allowed
+  predictions_marked <- predictions_visitsFlowersOf %>%
+    mutate(validationPotentialLink = ifelse(
+      paste(sourceTaxonName_harm, targetTaxonGenusName) %in%
+        paste(potential_pairs_validation$sourceTaxonName_harm,
+              potential_pairs_validation$targetTaxonGenusName),
+      1, 0
+    ))
+  
+  # calculate pseudo-precision 
+  # either all candidate predictions, or just those "allowed" by
+  # the checklist/co-occurrence constraints (matches the null models).
+  score_pool <- predictions_marked %>% filter(validationPotentialLink == 1)
+  
+  # Scores for the held-out TRUE interactions
+  heldout_scored <- spatialInteractions_toRemove %>%
+    left_join(
+      predictions_marked %>%
+        dplyr::select(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE,
+                      dplyr::all_of(score_col)),
+      by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE")
+    )
+  
+  n_heldout_unmatched <- sum(is.na(heldout_scored[[score_col]]))
+  
+  mean_score_heldout <- mean(heldout_scored[[score_col]], na.rm = TRUE)
+  mean_score_overall  <- mean(score_pool[[score_col]], na.rm = TRUE)
+  
+  pseudo_precision <- mean_score_heldout / mean_score_overall
+  
+  data.frame(
+    seed = seed,
+    validation_prop = validation_prop,
+    n_heldout = nrow(spatialInteractions_toRemove),
+    n_heldout_unmatched = n_heldout_unmatched,
+    mean_score_heldout = mean_score_heldout,
+    mean_score_overall = mean_score_overall,
+    pseudo_precision = pseudo_precision
+  )
+}
+
+# wrapper function to run multiple pseudo precision calculations
+run_multiple_pseudo_precision_flowerVisitation <- function(interactions_witheco,
+                                                           predictions_visitsFlowersOf,
+                                                           spatialInteractions_unique_visitsFlowersOf,
+                                                           plant_checklist,
+                                                           pollinator_checklists,
+                                                           n_runs = 25,
+                                                           validation_prop = 0.2) {
+  
+  results_list <- list()
+  
+  for (i in 1:n_runs) {
+    cat("Completed", i, "of", n_runs, "runs\n")
+    
+    results_list[[i]] <- compute_pseudo_precision_flowerVisitation(
+      interactions_witheco = interactions_witheco,
+      predictions_visitsFlowersOf = predictions_visitsFlowersOf,
+      spatialInteractions_unique_visitsFlowersOf = spatialInteractions_unique_visitsFlowersOf,
+      plant_checklist = plant_checklist,
+      pollinator_checklists = pollinator_checklists,
+      validation_prop = validation_prop,
+      seed = i
+    )
+  }
+  
+  do.call(rbind, results_list)
+}
+
+pseudo_precision_flowerVisitation <- run_multiple_pseudo_precision_flowerVisitation(
+  interactions_witheco = interactions_witheco,
+  predictions_visitsFlowersOf = predictions_visitsFlowersOf_Validation1,
+  spatialInteractions_unique_visitsFlowersOf = spatialInteractions_unique_visitsFlowersOf,
+  plant_checklist = plant_checklist,
+  pollinator_checklists = pollinator_checklists,
+  n_runs = 25,
+  validation_prop = 0.2
+)
+
+summary(pseudo_precision_flowerVisitation$pseudo_precision)
+mean(pseudo_precision_flowerVisitation$pseudo_precision)
 
 #### Plot: Interaction plausibility score histograms ####
 predictions_visitsFlowersOf_Validation1 <- predictions_visitsFlowersOf_Validation1 %>%
@@ -622,13 +750,17 @@ ggsave("Figures/Supplementary/validation_outcomeBreakdown.png",
        units = "mm", 
        dpi = 2000)
 
-
-
 ###########################################################################
 #### Validation 2 - Recall rate vs. data completeness      ####
 ###########################################################################
 ## Rerun leave-out validation, keeping per-interaction recovery outcomes ####
 n_runs <- 25
+
+# pollinator taxon group for each species, from checklist
+pollinator_taxon <- checklist_cleaned %>%
+  filter(taxon %in% c("bees", "butterflies", "moths", "hoverflies")) %>%
+  dplyr::select(genus_species, taxon) %>%
+  distinct()
 
 per_run_flagged <- map(1:n_runs, function(i) {
   result <- run_validation_flowerVisitation(
@@ -652,20 +784,36 @@ per_run_flagged <- map(1:n_runs, function(i) {
     dplyr::select(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE) %>%
     left_join(recovered_ints, by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE")) %>%
     mutate(recovered = replace_na(recovered, FALSE),
-           run = i)
+           run = i) %>%
+    left_join(pollinator_taxon, by = c("sourceTaxonName_harm" = "genus_species"))
 })
 
-## Data completeness from whole interaction dataset
-compute_completeness <- function(taxon_col) {
-  interactions_witheco %>%
-    filter(interactionTypeName == "visitsFlowersOf",
-           str_count(.data[[taxon_col]], "\\S+") >= 2) %>%
-    mutate(!!taxon_col := word(.data[[taxon_col]], 1, 2)) %>%
-    count(.data[[taxon_col]], name = "n_records_total")
-}
+## Add pollinator taxon group to the whole interaction dataset
+interactions_taxon <- interactions_witheco %>%
+  mutate(genus_species = word(sourceTaxonName_harm, 1, 2)) %>%
+  left_join(pollinator_taxon, by = "genus_species")
 
-completeness_by_pollinator <- compute_completeness("sourceTaxonName_harm")
-completeness_by_plant      <- compute_completeness("targetTaxonName_harm")
+## Data completeness, only for taxa in our checklists (same as the validation set)
+compute_completeness <- function(data, taxon_col) {
+  data <- data %>%
+    filter(interactionTypeName == "visitsFlowersOf") %>%
+    mutate(sourceTaxonName_harm = word(sourceTaxonName_harm, 1, 2),
+           targetTaxonName_harm = word(targetTaxonName_harm, 1, 2))
+  
+  if (taxon_col == "sourceTaxonName_harm") {
+    # pollinators: pollinator in checklist, plant genus in checklist (genus-level plant records count)
+    data <- data %>%
+      filter(sourceTaxonName_harm %in% pollinator_checklists$genus_species,
+             targetTaxonGenusName %in% plant_checklist$genus)
+  } else {
+    # plants: species-level records between checklist taxa
+    data <- data %>%
+      filter(sourceTaxonName_harm %in% pollinator_checklists$genus_species,
+             targetTaxonName_harm %in% plant_checklist$genus_species)
+  }
+  
+  count(data, .data[[taxon_col]], name = "n_records_total")
+}
 
 ## Bin the data completeness values
 # Then compare within a single validation iteration, summarise across iterations
@@ -674,16 +822,12 @@ add_completeness_bins <- function(completeness_df) {
   completeness_df %>%
     mutate(
       completeness_bin = cut(
-        log10(n_records_total),
-        breaks = quantile(log10(n_records_total), probs = seq(0, 1, 0.25), na.rm = TRUE),
-        include.lowest = TRUE,
-        labels = c("Low", "Mid-low", "Mid-high", "High")
+        n_records_total,
+        breaks = c(0, 1, 9, 99, 999, Inf),
+        labels = c("1", "2-9", "10-99", "100-999", ">=1000")
       )
     )
 }
-
-completeness_by_pollinator <- add_completeness_bins(completeness_by_pollinator)
-completeness_by_plant      <- add_completeness_bins(completeness_by_plant)
 
 ## Recall rate
 compute_recall_by_bin <- function(per_run_flagged, completeness_df, join_col) {
@@ -701,33 +845,54 @@ compute_recall_by_bin <- function(per_run_flagged, completeness_df, join_col) {
   })
 }
 
-recall_by_run_bin_pollinator <- compute_recall_by_bin(per_run_flagged, completeness_by_pollinator, "sourceTaxonName_harm")
-recall_by_run_bin_plant      <- compute_recall_by_bin(per_run_flagged, completeness_by_plant, "targetTaxonName_harm")
-
 ## plot data completeness vs. recall rate
-p_pollinator <- ggplot(recall_by_run_bin_pollinator, aes(x = completeness_bin, y = recall_rate)) +
-  geom_boxplot(fill = "#FFCC00", color = "#331E0F", outlier.size = 1) +
-  geom_jitter(width = 0.1, height = 0, color = "#331E0F", alpha = 0.4, size = 1) +
-  labs(
-    x = "Pollinator data completeness",
-    y = "Recall rate"  ) +
-  theme(axis.text.x = element_text(size = 10),
-        axis.text.y = element_text(size = 14)) +
-  theme_cowplot()
+plot_completeness_recall <- function(recall_df, x_label, y_label, title) {
+  ggplot(recall_df, aes(x = completeness_bin, y = recall_rate)) +
+    geom_boxplot(fill = "#FFCC00", color = "#331E0F", outlier.size = 1) +
+    geom_jitter(width = 0.1, height = 0, color = "#331E0F", alpha = 0.4, size = 1) +
+    labs(
+      x = x_label,
+      y = y_label,
+      title = title) +
+    theme_cowplot() +
+    theme(axis.text.x = element_text(size = 10),
+          axis.text.y = element_text(size = 14))
+}
 
-p_plant <- ggplot(recall_by_run_bin_plant, aes(x = completeness_bin, y = recall_rate)) +
-  geom_boxplot(fill = "#FFCC00", color = "#331E0F", outlier.size = 1) +
-  geom_jitter(width = 0.1, height = 0, color = "#331E0F", alpha = 0.4, size = 1) +
-  labs(
-    x = "Plant data completeness",
-    y = NULL) +
-  theme(axis.text.x = element_text(size = 10),
-        axis.text.y = element_text(size = 14)) +
-  theme_cowplot()
+## Pollinator + plant panels for all pollinators (group = NULL) or one taxon group
+make_completeness_panels <- function(group = NULL, title) {
+  if (is.null(group)) {
+    ints    <- interactions_taxon
+    flagged <- per_run_flagged
+  } else {
+    ints    <- filter(interactions_taxon, taxon == group)
+    flagged <- map(per_run_flagged, ~ filter(.x, taxon == group))
+  }
+  
+  completeness_by_pollinator <- add_completeness_bins(compute_completeness(ints, "sourceTaxonName_harm"))
+  completeness_by_plant      <- add_completeness_bins(compute_completeness(ints, "targetTaxonName_harm"))
+  
+  recall_by_run_bin_pollinator <- compute_recall_by_bin(flagged, completeness_by_pollinator, "sourceTaxonName_harm")
+  recall_by_run_bin_plant      <- compute_recall_by_bin(flagged, completeness_by_plant, "targetTaxonName_harm")
+  
+  list(
+    plot_completeness_recall(recall_by_run_bin_pollinator, "Pollinator data completeness\n(# Interaction Records)", "Recall rate", title),
+    plot_completeness_recall(recall_by_run_bin_plant, "Plant data completeness\n(# Interaction Records)", NULL, title)
+  )
+}
+
+panels <- c(
+  make_completeness_panels(NULL, "All Pollinators"),
+  make_completeness_panels("bees", "Bees"),
+  make_completeness_panels("butterflies", "Butterflies"),
+  make_completeness_panels("moths", "Moths"),
+  make_completeness_panels("hoverflies", "Hoverflies")
+)
 
 ## Combine
-combined_completeness <- (p_pollinator | p_plant) +
-  plot_layout(widths = c(1, 1)) +
+panels[1:8] <- map(panels[1:8], ~ .x + labs(x = NULL))
+
+combined_completeness <- wrap_plots(panels, ncol = 2) +
   plot_annotation(tag_levels = 'A')
 
 print(combined_completeness)
@@ -735,9 +900,15 @@ print(combined_completeness)
 ggsave("Figures/Supplementary/recall_vs_completeness.png",
        combined_completeness,
        width = 200,
-       height = 130,
+       height = 250,
        units = "mm",
-       dpi = 2000)
+       dpi = 600)
+
+
+print(nrow(validation_results_flowerVisitation$summary_df))   # should be 25
+print(with(validation_results_flowerVisitation$summary_df,
+     all(actual_overlap_n + n_removed_forbidden + n_removed_below_threshold == n_removed)))   # should be TRUE
+
 
 ###########################################################################
 #### Validation 3 - External Sources  ####
@@ -769,7 +940,7 @@ SChI_Hazlehurst_2023 <- read_excel("Data_Raw/External_Validation/SChI_Hazlehurst
          dataset = "Hazlehurst_2023")
 
 ## Dataset 3: BBNA
-BBNA <- read.csv("Data_Raw/External_Validation/BBNA.share.01.08.2025.csv") 
+BBNA <- read.csv("Data_Raw/External_Validation/BBNA.share.01.08.2025.csv")
 
 BBNA_sf <- BBNA %>%
   filter(!is.na(longitude),
@@ -791,7 +962,7 @@ BBNA_cleaned <- BBNA_with_eco %>%
   unique()
 
 ## Dataset 4: BUGS (Biodiversity in Urban Gardens - CNPS inat project)
-BUGS <- read.csv("Data_Raw/External_Validation/BUGS.csv") 
+BUGS <- read.csv("Data_Raw/External_Validation/BUGS.csv")
 
 # Filter to only research grade observations, genus is in checklist, and where description is not empty (i.e. potentially has some plant interaction information)
 BUGS_filtered <- BUGS %>%
@@ -872,7 +1043,7 @@ ext_validation_data_clean <- left_join(ext_validation_data_clean,
                                        by = c("sourceTaxon" = "ScientificName")) %>%
   rename(sourceTaxonName_harm = names_harm)
 
-ext_validation_data_clean <- ext_validation_data_clean %>% 
+ext_validation_data_clean <- ext_validation_data_clean %>%
   dplyr::select(targetTaxonName_harm, sourceTaxonName_harm, JEPCODE, dataset) %>%
   # downscale taxonomy to genus species level to match our data
   mutate(targetTaxonName_harm = word(targetTaxonName_harm, 1, 2),
@@ -943,9 +1114,19 @@ ext_validation_novel_eco <- ext_validation_data_clean %>%
   dplyr::select(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE) %>%
   distinct()
 
+# Proportion of each dataset's novel interactions found in one set of null-predicted interactions
+null_recall_by_dataset <- function(null_draw, ext_validation_withDataset) {
+  ext_validation_withDataset %>%
+    mutate(recovered = paste(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE) %in%
+             paste(null_draw$sourceTaxonName_harm, null_draw$targetTaxonName_harm, null_draw$JEPCODE)) %>%
+    group_by(dataset) %>%
+    summarize(recall_rate = mean(recovered), .groups = "drop")
+}
+
 # Run validation
 run_external_validation_flowerVisitation <- function(predictions_visitsFlowersOf,
                                                      ext_validation_novel,
+                                                     ext_validation_withDataset,
                                                      spatialInteractions_unique_visitsFlowersOf,
                                                      plant_checklist,
                                                      pollinator_checklists,
@@ -1012,6 +1193,10 @@ run_external_validation_flowerVisitation <- function(predictions_visitsFlowersOf
   null_1_props <- numeric(n_null_runs)
   null_2_props <- numeric(n_null_runs)
   
+  # per-dataset recall of each null draw
+  null_1_by_dataset <- vector("list", n_null_runs)
+  null_2_by_dataset <- vector("list", n_null_runs)
+  
   potential_for_null2 <- predictions_with_obs %>%
     filter(observedInteraction == 0) %>%
     dplyr::select(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE) %>%
@@ -1022,14 +1207,14 @@ run_external_validation_flowerVisitation <- function(predictions_visitsFlowersOf
       sourceTaxonName_harm = sample(all_pollinators, min(length(all_pollinators), 500)),
       targetTaxonName_harm = sample(all_plants, min(length(all_plants), 500)),
       JEPCODE = all_JEPCODE,
-      stringsAsFactors = FALSE
-    ) %>%
+      stringsAsFactors = FALSE) %>%
       slice_sample(n = n_draw, replace = FALSE)
     
     null_1_overlap <- ext_validation_novel %>%
       semi_join(null_1, by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE"))
     
     null_1_props[null_run] <- nrow(null_1_overlap) / n_novel_total
+    null_1_by_dataset[[null_run]] <- null_recall_by_dataset(null_1, ext_validation_withDataset)
     
     if (nrow(potential_for_null2) >= n_draw) {
       null_2 <- potential_for_null2 %>%
@@ -1039,6 +1224,7 @@ run_external_validation_flowerVisitation <- function(predictions_visitsFlowersOf
         semi_join(null_2, by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE"))
       
       null_2_props[null_run] <- nrow(null_2_overlap) / n_novel_total
+      null_2_by_dataset[[null_run]] <- null_recall_by_dataset(null_2, ext_validation_withDataset)
     } else {
       null_2_props[null_run] <- NA
     }
@@ -1066,16 +1252,19 @@ run_external_validation_flowerVisitation <- function(predictions_visitsFlowersOf
     ),
     null_1_props = null_1_props,
     null_2_props = null_2_props,
+    null_1_by_dataset = bind_rows(null_1_by_dataset),
+    null_2_by_dataset = bind_rows(null_2_by_dataset),
     novel_interactions = ext_validation_novel,
     recovered_interactions = matches_novel
   )
 }
 
-## for truly novel, and for new to ecoregion 
+## for truly novel, and for new to ecoregion
 
 external_validation_results <- run_external_validation_flowerVisitation(
   predictions_visitsFlowersOf = predictions_visitsFlowersOf_Validation1,
   ext_validation_novel = ext_validation_novel,
+  ext_validation_withDataset = ext_validation_novel_withDataset,
   spatialInteractions_unique_visitsFlowersOf = spatialInteractions_unique_visitsFlowersOf,
   plant_checklist = plant_checklist,
   pollinator_checklists = pollinator_checklists,
@@ -1087,6 +1276,7 @@ external_validation_results <- run_external_validation_flowerVisitation(
 external_validation_results_eco <- run_external_validation_flowerVisitation(
   predictions_visitsFlowersOf = predictions_visitsFlowersOf_Validation1,
   ext_validation_novel = ext_validation_novel_eco,
+  ext_validation_withDataset = ext_validation_novel_eco_withDataset,
   spatialInteractions_unique_visitsFlowersOf = spatialInteractions_unique_visitsFlowersOf,
   plant_checklist = plant_checklist,
   pollinator_checklists = pollinator_checklists,
@@ -1100,6 +1290,67 @@ print(external_validation_results_eco$summary)
 
 saveRDS(external_validation_results, "Data_Clean/Validation/external_validation_results.rds")
 saveRDS(external_validation_results_eco, "Data_Clean/Validation/external_validation_results_eco.rds")
+
+
+#### Pseudo-precision ####
+compute_pseudo_precision_external <- function(predictions_visitsFlowersOf,
+                                              ext_validation_novel,
+                                              score_col = "interactionScore") {
+  
+  predictions_visitsFlowersOf <- predictions_visitsFlowersOf %>%
+    mutate(targetTaxonGenusName = sub(" .*", "", targetTaxonName_harm))
+  
+  potential_pairs <- predictions_visitsFlowersOf %>%
+    dplyr::select(sourceTaxonName_harm, targetTaxonGenusName) %>%
+    distinct()
+  
+  ext_validation_novel <- ext_validation_novel %>%
+    mutate(targetTaxonGenusName = sub(" .*", "", targetTaxonName_harm),
+           validationPotentialLink = paste(sourceTaxonName_harm, targetTaxonGenusName) %in%
+             paste(potential_pairs$sourceTaxonName_harm, potential_pairs$targetTaxonGenusName))
+  
+  n_novel_total <- nrow(ext_validation_novel)
+  
+  score_pool <- predictions_visitsFlowersOf %>%
+    semi_join(potential_pairs, by = c("sourceTaxonName_harm", "targetTaxonGenusName"))
+  
+  # Scores for the novel external interactions that are plausible candidates
+  novel_scored <- ext_validation_novel %>%
+    left_join(
+      predictions_visitsFlowersOf %>%
+        dplyr::select(sourceTaxonName_harm, targetTaxonName_harm, JEPCODE,
+                      dplyr::all_of(score_col)),
+      by = c("sourceTaxonName_harm", "targetTaxonName_harm", "JEPCODE")
+    )
+  
+  n_novel_unmatched <- sum(is.na(novel_scored[[score_col]]))
+  
+  mean_score_novel   <- mean(novel_scored[[score_col]], na.rm = TRUE)
+  mean_score_overall <- mean(score_pool[[score_col]], na.rm = TRUE)
+  
+  pseudo_precision <- mean_score_novel / mean_score_overall
+  
+  data.frame(
+    n_novel_total      = n_novel_total,
+    n_novel_unmatched  = n_novel_unmatched,
+    mean_score_novel   = mean_score_novel,
+    mean_score_overall = mean_score_overall,
+    pseudo_precision   = pseudo_precision
+  )
+}
+
+pseudo_precision_external <- compute_pseudo_precision_external(
+  predictions_visitsFlowersOf = predictions_visitsFlowersOf_Validation1,
+  ext_validation_novel = ext_validation_novel
+)
+pseudo_precision_external_eco <- compute_pseudo_precision_external(
+  predictions_visitsFlowersOf = predictions_visitsFlowersOf_Validation1,
+  ext_validation_novel = ext_validation_novel_eco
+)
+
+print(pseudo_precision_external)
+print(pseudo_precision_external_eco)
+
 
 #### Recall rate summary per external dataset
 summarize_recall_by_dataset <- function(results, ext_validation_withDataset) {
@@ -1131,30 +1382,81 @@ write.csv(recall_by_dataset_eco, "Data_Clean/Validation/external_validation_reca
 
 #### Plot: recall by dataset, species-level vs. ecoregion-level novelty ####
 
-recall_by_dataset_combined <- bind_rows(
+# NECTAR recall per dataset
+actual_by_dataset <- bind_rows(
   recall_by_dataset %>% mutate(novelty = "Novel (species pair)"),
   recall_by_dataset_eco %>% mutate(novelty = "Novel (ecoregion-specific)")
-)
+) %>%
+  mutate(model = "NECTAR")
 
-p_recall_by_dataset <- ggplot(recall_by_dataset_combined, aes(x = dataset, y = recall_rate, fill = novelty, color = novelty)) +
-  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-  geom_text(aes(label = paste0(n_recovered, "/", n_novel)),
+# Null model recall per dataset, mean and 95% interval across null draws
+null_by_dataset <- bind_rows(
+  bind_rows(
+    external_validation_results$null_1_by_dataset %>% mutate(model = "Null 1: Completely Random"),
+    external_validation_results$null_2_by_dataset %>% mutate(model = "Null 2: Phylogenetically Constrained")
+  ) %>% mutate(novelty = "Novel (species pair)"),
+  bind_rows(
+    external_validation_results_eco$null_1_by_dataset %>% mutate(model = "Null 1: Completely Random"),
+    external_validation_results_eco$null_2_by_dataset %>% mutate(model = "Null 2: Phylogenetically Constrained")
+  ) %>% mutate(novelty = "Novel (ecoregion-specific)")
+) %>%
+  group_by(dataset, novelty, model) %>%
+  summarize(lower = quantile(recall_rate, 0.025),
+            upper = quantile(recall_rate, 0.975),
+            recall_rate = mean(recall_rate),
+            .groups = "drop")
+
+recall_by_dataset_combined <- bind_rows(actual_by_dataset, null_by_dataset) %>%
+  mutate(model = factor(model, levels = c("NECTAR", "Null 1: Completely Random", "Null 2: Phylogenetically Constrained")))
+
+p_recall_species <- ggplot(filter(recall_by_dataset_combined, novelty == "Novel (species pair)"),
+                           aes(x = dataset, y = recall_rate, fill = model)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7, color = "#331E0F") +
+  geom_errorbar(aes(ymin = lower, ymax = upper),
+                position = position_dodge(width = 0.8), width = 0.2, na.rm = TRUE) +
+  # recovered/total only labelled on NECTAR bars
+  geom_text(aes(label = ifelse(model == "NECTAR", paste0(n_recovered, "/", n_novel), "")),
             position = position_dodge(width = 0.8), vjust = -0.4, size = 3, color = "black") +
-  scale_fill_manual(values = c("Novel (species pair)" = "#331E0F", "Novel (ecoregion-specific)" = "#FFCC00"),
+  scale_fill_manual(values = c("NECTAR" = "#FFCC00",
+                               "Null 1: Completely Random" = "gray70",
+                               "Null 2: Phylogenetically Constrained" = "gray40"),
                     name = NULL) +
-  scale_color_manual(values = c("Novel (species pair)" = "#331E0F", "Novel (ecoregion-specific)" = NA),
-                     guide = "none") +
   scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
-  labs(x = "External dataset", y = "Recall rate") +
+  labs(x = NULL, y = "Recall rate\nNovel Species\nPair Interactions") +
   theme_cowplot() +
-  theme(legend.position = "top", axis.text.x = element_text(angle = 20, hjust = 1))
+  theme(axis.text.x = element_text(angle = 20, hjust = 1),
+        plot.title = element_text(size = 12, face = "plain"))
+
+p_recall_eco <- ggplot(filter(recall_by_dataset_combined, novelty == "Novel (ecoregion-specific)"),
+                       aes(x = dataset, y = recall_rate, fill = model)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7, color = "#331E0F") +
+  geom_errorbar(aes(ymin = lower, ymax = upper),
+                position = position_dodge(width = 0.8), width = 0.2, na.rm = TRUE) +
+  # recovered/total only labelled on NECTAR bars
+  geom_text(aes(label = ifelse(model == "NECTAR", paste0(n_recovered, "/", n_novel), "")),
+            position = position_dodge(width = 0.8), vjust = -0.4, size = 3, color = "black") +
+  scale_fill_manual(values = c("NECTAR" = "#FFCC00",
+                               "Null 1: Completely Random" = "gray70",
+                               "Null 2: Phylogenetically Constrained" = "gray40"),
+                    name = NULL) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
+  labs(x = "External dataset", y = "Recall rate\nNovel Interaction\nto Ecoregion") +
+  theme_cowplot() +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1),
+        plot.title = element_text(size = 12, face = "plain"))
+
+## Combine
+p_recall_by_dataset <- (p_recall_species / p_recall_eco) +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = 'A') &
+  theme(legend.position = "top")
 
 print(p_recall_by_dataset)
 
 ggsave("Figures/Supplementary/external_validation_recall_by_dataset.png",
        p_recall_by_dataset,
        width = 200,
-       height = 140,
+       height = 200,
        units = "mm",
        dpi = 2000)
 
@@ -1308,13 +1610,13 @@ comparison_labels <- setdiff(names(ranked_by_threshold), baseline_label)
 
 compare_topN_overlap <- function(n, baseline_label, comparison_labels, ranked_by_threshold) {
   baseline_sets <- get_top_n_sets(ranked_by_threshold[[baseline_label]], n)
-  
+
   map_dfr(comparison_labels, function(lbl) {
     comp_sets <- get_top_n_sets(ranked_by_threshold[[lbl]], n)
-    
+
     joined <- full_join(baseline_sets, comp_sets, by = "JEPCODE",
                         suffix = c("_baseline", "_comparison"))
-    
+
     joined %>%
       rowwise() %>%
       mutate(
@@ -1335,9 +1637,9 @@ top25_comparison <- compare_topN_overlap(25, baseline_label, comparison_labels, 
 
 topN_comparison_all <- bind_rows(top50_comparison, top25_comparison)
 
-topN_comparison_all %>% 
-  group_by(comparison, top_n) %>% 
-  summarise(mean_pct_retained = mean(pct_retained)) %>% 
+topN_comparison_all %>%
+  group_by(comparison, top_n) %>%
+  summarise(mean_pct_retained = mean(pct_retained)) %>%
   View()
 
 ### Summarise across ecoregions
@@ -1359,11 +1661,11 @@ print(topN_summary)
 compute_rank_correlation_n <- function(n, baseline_label, comparison_labels, ranked_by_threshold) {
   baseline_df <- ranked_by_threshold[[baseline_label]] %>%
     filter(rank <= n)
-  
+
   map_dfr(comparison_labels, function(lbl) {
     comp_df <- ranked_by_threshold[[lbl]] %>%
       filter(rank <= n)
-    
+
     merged <- inner_join(
       baseline_df %>%
         dplyr::select(JEPCODE, targetTaxonName_harm, rank_baseline = rank),
@@ -1371,7 +1673,7 @@ compute_rank_correlation_n <- function(n, baseline_label, comparison_labels, ran
         dplyr::select(JEPCODE, targetTaxonName_harm, rank_comparison = rank),
       by = c("JEPCODE", "targetTaxonName_harm")
     )
-    
+
     merged %>%
       group_by(JEPCODE) %>%
       summarize(
@@ -1386,13 +1688,13 @@ compute_rank_correlation_n <- function(n, baseline_label, comparison_labels, ran
 rank_correlation_top25 <- compute_rank_correlation_n(25, baseline_label, comparison_labels, ranked_by_threshold)
 rank_correlation_top50 <- compute_rank_correlation_n(50, baseline_label, comparison_labels, ranked_by_threshold)
 
-### Rank correlation among ALL plants 
+### Rank correlation among ALL plants
 compute_rank_correlation_all_plants <- function(baseline_label, comparison_labels, ranked_by_threshold) {
   baseline_df <- ranked_by_threshold[[baseline_label]]
-  
+
   map_dfr(comparison_labels, function(lbl) {
     comp_df <- ranked_by_threshold[[lbl]]
-    
+
     merged <- inner_join(
       baseline_df %>%
         dplyr::select(JEPCODE, targetTaxonName_harm, rank_baseline = rank),
@@ -1400,7 +1702,7 @@ compute_rank_correlation_all_plants <- function(baseline_label, comparison_label
         dplyr::select(JEPCODE, targetTaxonName_harm, rank_comparison = rank),
       by = c("JEPCODE", "targetTaxonName_harm")
     )
-    
+
     merged %>%
       group_by(JEPCODE) %>%
       summarize(
@@ -1422,9 +1724,9 @@ rank_correlation_all <- bind_rows(
   rank_correlation_all_plants
 )
 
-rank_correlation_all %>% 
-  group_by(comparison, top_n) %>% 
-  summarise(mean_rho = mean(spearman_rho)) %>% 
+rank_correlation_all %>%
+  group_by(comparison, top_n) %>%
+  summarise(mean_rho = mean(spearman_rho)) %>%
   View()
 
 #### Plot: Validation 2 - threshold sensitivity ####
@@ -1677,16 +1979,16 @@ build_ranked_by_methodtype_taxon <- function(method_types, predictions_visitsFlo
   } else {
     predictions_visitsFlowersOf %>% filter(method_type %in% method_types) %>% unique()
   }
-  
+
   if (!is.null(taxon_group)) {
     taxon_species <- taxon_lookup %>%
       filter(taxon == taxon_group) %>%
       pull(genus_species)
-    
+
     preds_subset <- preds_subset %>%
       filter(sourceTaxonName_harm %in% taxon_species)
   }
-  
+
   compute_pols_supported(threshold_value, preds_subset) %>%
     rank_plants()
 }
@@ -1870,7 +2172,7 @@ build_ranked_by_speciesFilter <- function(exclude_species, predictions_default) 
       filter(!sourceTaxonName_harm %in% exclude_species,
              !targetTaxonName_harm %in% exclude_species)
   }
-  
+
   preds_subset %>%
     group_by(JEPCODE, targetTaxonName_harm) %>%
     summarize(n_pols_supported = n_distinct(sourceTaxonName_harm), .groups = "drop") %>%
@@ -1969,4 +2271,3 @@ rank_correlation_speciesFilter %>%
 topN_summary_sf %>%
   filter(comparison == "Exclude_PoorBoyce") %>%
   dplyr::select(top_n, mean_pct_retained)
-

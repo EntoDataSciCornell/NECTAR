@@ -396,213 +396,213 @@ total_pollinators_by_region <- sp_by_region %>%
     total_butterflies  = n_distinct(genus_species[taxon == "butterflies"])
   )
 
-#### Function to sample plants and count unique pollinators ####
-sample_and_count_unique_pollinators <- function(plant_list,
-                                                interactions_df,
-                                                dataset_name,
-                                                totals_df,
-                                                iter = 1,
-                                                use_spatial = TRUE,
-                                                sp_by_region_df = NULL) {
-  sampled_plants <- plant_list %>%
-    group_by(JEPCODE, P2_region, xerces_region) %>%
-    slice_sample(n = 10, replace = FALSE) %>%
-    ungroup()
-
-  if (use_spatial) {
-    plants_with_interactions <- sampled_plants %>%
-      left_join(interactions_df,
-                by = c("targetTaxonName_harm", "JEPCODE"),
-                relationship = "many-to-many")
-  } else {
-    plants_with_interactions <- sampled_plants %>%
-      left_join(interactions_df,
-                by = "targetTaxonName_harm",
-                relationship = "many-to-many")
-    if (!is.null(sp_by_region_df)) {
-      region_pols <- sp_by_region_df %>%
-        dplyr::select(genus_species, JEPCODE) %>%
-        distinct()
-      plants_with_interactions <- plants_with_interactions %>%
-        inner_join(region_pols,
-                   by = c("JEPCODE", "sourceTaxonName_harm" = "genus_species"))
-    }
-  }
-
-  pollinator_counts <- plants_with_interactions %>%
-    group_by(JEPCODE, P2_region, xerces_region) %>%
-    summarise(
-      iteration          = iter,
-      dataset            = dataset_name,
-      n_unique_pollinators  = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
-      n_unique_bees         = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
-      n_unique_hoverflies   = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
-      n_unique_moths        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
-      n_unique_butterflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE),
-      .groups = "drop"
-    )
-
-  pollinator_counts %>%
-    left_join(totals_df, by = "JEPCODE") %>%
-    mutate(
-      pct_pollinators  = (n_unique_pollinators / total_pollinators) * 100,
-      pct_bees         = (n_unique_bees / total_bees) * 100,
-      pct_hoverflies   = (n_unique_hoverflies / total_hoverflies) * 100,
-      pct_moths        = (n_unique_moths / total_moths) * 100,
-      pct_butterflies  = (n_unique_butterflies / total_butterflies) * 100
-    )
-}
-
-#### Calculate complementary plants for each region (JEPCODE) ####
-message("Finding complementary plant combinations...")
-
-unique_jepcodes <- ecoregions_simp %>%
-  st_drop_geometry() %>%
-  pull(JEPCODE) %>%
-  unique()
-
-complementary_results <- map_dfr(unique_jepcodes, function(jepcode) {
-  message(paste("Processing region:", jepcode))
-  results_list <- list()
-
-  for (group in c("all", "bees", "butterflies", "hoverflies", "moths")) {
-    message(paste("  Finding complementary plants for:", group))
-
-    region_data <- data.frame(JEPCODE = jepcode)
-
-    best_plants <- find_complementary_plants(
-      region_data     = region_data,
-      interactions_df = predicted_interactions_filtered,
-      totals_df       = total_pollinators_by_region,
-      target_group    = group,
-      n_plants        = 10,
-      n_generations   = 100,
-      population_size = 200,
-      mutation_rate   = 0.1
-    )
-
-    plants_df <- data.frame(JEPCODE = jepcode, targetTaxonName_harm = best_plants)
-
-    plants_with_interactions <- plants_df %>%
-      left_join(predicted_interactions_filtered,
-                by = c("targetTaxonName_harm", "JEPCODE"),
-                relationship = "many-to-many")
-
-    result <- plants_with_interactions %>%
-      summarise(
-        JEPCODE              = first(JEPCODE),
-        selection_method     = paste0("complementary_", group),
-        n_unique_pollinators = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
-        n_unique_bees        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
-        n_unique_hoverflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
-        n_unique_moths       = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
-        n_unique_butterflies = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE)
-      )
-
-    results_list[[group]] <- result
-  }
-
-  bind_rows(results_list)
-}) %>%
-  left_join(total_pollinators_by_region, by = "JEPCODE") %>%
-  mutate(
-    pct_pollinators = (n_unique_pollinators / total_pollinators) * 100,
-    pct_bees        = (n_unique_bees / total_bees) * 100,
-    pct_hoverflies  = (n_unique_hoverflies / total_hoverflies) * 100,
-    pct_moths       = (n_unique_moths / total_moths) * 100,
-    pct_butterflies = (n_unique_butterflies / total_butterflies) * 100
-  )
-
-n_iterations <- 100
-
-#### Run sampling iterations for each plant selection method ####
-message("Running sampling iterations for each plant selection method...")
-
-group_samples_list <- list()
-for (group_name in names(top_plants_by_group)) {
-  message(paste("Processing", group_name, "top plants..."))
-  group_samples_list[[group_name]] <- map_dfr(
-    1:n_iterations,
-    ~sample_and_count_unique_pollinators(
-      top_plants_by_group[[group_name]],
-      predicted_interactions_filtered,
-      paste0("top_", group_name),
-      total_pollinators_by_region,
-      iter = .x
-    )
-  )
-}
-
-group_samples_list_raw_metaweb <- list()
-for (group_name in names(top_plants_by_group)) {
-  message(paste("Processing", group_name, "top plants..."))
-  group_samples_list_raw_metaweb[[group_name]] <- map_dfr(
-    1:n_iterations,
-    ~sample_and_count_unique_pollinators(
-      top_plants_by_group_raw_metaweb[[group_name]],
-      predicted_interactions_filtered,
-      paste0("top_", group_name, "_raw_metaweb"),
-      total_pollinators_by_region,
-      iter = .x
-    )
-  )
-}
-
-message("Processing external lists...")
-externalList_sample <- map_dfr(
-  1:n_iterations,
-  ~sample_and_count_unique_pollinators(
-    top_plants_external,
-    predicted_interactions_filtered,
-    "external",
-    total_pollinators_by_region,
-    iter = .x
-  )
-)
-
-message("Processing random selections...")
-random_sample <- map_dfr(
-  1:n_iterations,
-  ~sample_and_count_unique_pollinators(
-    random_plants_prepList,
-    predicted_interactions_filtered,
-    "random",
-    total_pollinators_by_region,
-    iter = .x
-  )
-)
-
-#### Combine all plant selection results ####
-message("Combining all results...")
-
-plants_selected <- bind_rows(
-  externalList_sample,
-  group_samples_list$all_pollinators,
-  group_samples_list$bees,
-  group_samples_list$butterflies,
-  group_samples_list$hoverflies,
-  group_samples_list$moths,
-  group_samples_list_raw_metaweb$all_pollinators,
-  group_samples_list_raw_metaweb$bees,
-  group_samples_list_raw_metaweb$butterflies,
-  group_samples_list_raw_metaweb$hoverflies,
-  group_samples_list_raw_metaweb$moths,
-  random_sample
-)
-
-plants_selected <- bind_rows(
-  plants_selected,
-  complementary_results %>%
-    mutate(iteration = 0) %>%
-    rename(dataset = selection_method)
-) %>%
-  mutate(dummy_ext  = ifelse(dataset == "external", 1, 0),
-         dummy_pred = ifelse(dataset != "external", 1, 0),
-         P2_region     = if_else(is.na(P2_region), "None", P2_region),
-         xerces_region = if_else(is.na(xerces_region), "None", xerces_region)) %>%
-  rename(method = dataset)
-
-saveRDS(plants_selected, "Temp/plants_selected.rds")
+# #### Function to sample plants and count unique pollinators ####
+# sample_and_count_unique_pollinators <- function(plant_list,
+#                                                 interactions_df,
+#                                                 dataset_name,
+#                                                 totals_df,
+#                                                 iter = 1,
+#                                                 use_spatial = TRUE,
+#                                                 sp_by_region_df = NULL) {
+#   sampled_plants <- plant_list %>%
+#     group_by(JEPCODE, P2_region, xerces_region) %>%
+#     slice_sample(n = 10, replace = FALSE) %>%
+#     ungroup()
+#   
+#   if (use_spatial) {
+#     plants_with_interactions <- sampled_plants %>%
+#       left_join(interactions_df,
+#                 by = c("targetTaxonName_harm", "JEPCODE"),
+#                 relationship = "many-to-many")
+#   } else {
+#     plants_with_interactions <- sampled_plants %>%
+#       left_join(interactions_df,
+#                 by = "targetTaxonName_harm",
+#                 relationship = "many-to-many")
+#     if (!is.null(sp_by_region_df)) {
+#       region_pols <- sp_by_region_df %>%
+#         dplyr::select(genus_species, JEPCODE) %>%
+#         distinct()
+#       plants_with_interactions <- plants_with_interactions %>%
+#         inner_join(region_pols,
+#                    by = c("JEPCODE", "sourceTaxonName_harm" = "genus_species"))
+#     }
+#   }
+#   
+#   pollinator_counts <- plants_with_interactions %>%
+#     group_by(JEPCODE, P2_region, xerces_region) %>%
+#     summarise(
+#       iteration          = iter,
+#       dataset            = dataset_name,
+#       n_unique_pollinators  = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
+#       n_unique_bees         = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
+#       n_unique_hoverflies   = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
+#       n_unique_moths        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
+#       n_unique_butterflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE),
+#       .groups = "drop"
+#     )
+#   
+#   pollinator_counts %>%
+#     left_join(totals_df, by = "JEPCODE") %>%
+#     mutate(
+#       pct_pollinators  = (n_unique_pollinators / total_pollinators) * 100,
+#       pct_bees         = (n_unique_bees / total_bees) * 100,
+#       pct_hoverflies   = (n_unique_hoverflies / total_hoverflies) * 100,
+#       pct_moths        = (n_unique_moths / total_moths) * 100,
+#       pct_butterflies  = (n_unique_butterflies / total_butterflies) * 100
+#     )
+# }
+# 
+# #### Calculate complementary plants for each region (JEPCODE) ####
+# message("Finding complementary plant combinations...")
+# 
+# unique_jepcodes <- ecoregions_simp %>%
+#   st_drop_geometry() %>%
+#   pull(JEPCODE) %>%
+#   unique()
+# 
+# complementary_results <- map_dfr(unique_jepcodes, function(jepcode) {
+#   message(paste("Processing region:", jepcode))
+#   results_list <- list()
+#   
+#   for (group in c("all", "bees", "butterflies", "hoverflies", "moths")) {
+#     message(paste("  Finding complementary plants for:", group))
+#     
+#     region_data <- data.frame(JEPCODE = jepcode)
+#     
+#     best_plants <- find_complementary_plants(
+#       region_data     = region_data,
+#       interactions_df = predicted_interactions_filtered,
+#       totals_df       = total_pollinators_by_region,
+#       target_group    = group,
+#       n_plants        = 10,
+#       n_generations   = 100,
+#       population_size = 200,
+#       mutation_rate   = 0.1
+#     )
+#     
+#     plants_df <- data.frame(JEPCODE = jepcode, targetTaxonName_harm = best_plants)
+#     
+#     plants_with_interactions <- plants_df %>%
+#       left_join(predicted_interactions_filtered,
+#                 by = c("targetTaxonName_harm", "JEPCODE"),
+#                 relationship = "many-to-many")
+#     
+#     result <- plants_with_interactions %>%
+#       summarise(
+#         JEPCODE              = first(JEPCODE),
+#         selection_method     = paste0("complementary_", group),
+#         n_unique_pollinators = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
+#         n_unique_bees        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
+#         n_unique_hoverflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
+#         n_unique_moths       = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
+#         n_unique_butterflies = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE)
+#       )
+#     
+#     results_list[[group]] <- result
+#   }
+#   
+#   bind_rows(results_list)
+# }) %>%
+#   left_join(total_pollinators_by_region, by = "JEPCODE") %>%
+#   mutate(
+#     pct_pollinators = (n_unique_pollinators / total_pollinators) * 100,
+#     pct_bees        = (n_unique_bees / total_bees) * 100,
+#     pct_hoverflies  = (n_unique_hoverflies / total_hoverflies) * 100,
+#     pct_moths       = (n_unique_moths / total_moths) * 100,
+#     pct_butterflies = (n_unique_butterflies / total_butterflies) * 100
+#   )
+# 
+# n_iterations <- 100
+# 
+# #### Run sampling iterations for each plant selection method ####
+# message("Running sampling iterations for each plant selection method...")
+# 
+# group_samples_list <- list()
+# for (group_name in names(top_plants_by_group)) {
+#   message(paste("Processing", group_name, "top plants..."))
+#   group_samples_list[[group_name]] <- map_dfr(
+#     1:n_iterations,
+#     ~sample_and_count_unique_pollinators(
+#       top_plants_by_group[[group_name]],
+#       predicted_interactions_filtered,
+#       paste0("top_", group_name),
+#       total_pollinators_by_region,
+#       iter = .x
+#     )
+#   )
+# }
+# 
+# group_samples_list_raw_metaweb <- list()
+# for (group_name in names(top_plants_by_group)) {
+#   message(paste("Processing", group_name, "top plants..."))
+#   group_samples_list_raw_metaweb[[group_name]] <- map_dfr(
+#     1:n_iterations,
+#     ~sample_and_count_unique_pollinators(
+#       top_plants_by_group_raw_metaweb[[group_name]],
+#       predicted_interactions_filtered,
+#       paste0("top_", group_name, "_raw_metaweb"),
+#       total_pollinators_by_region,
+#       iter = .x
+#     )
+#   )
+# }
+# 
+# message("Processing external lists...")
+# externalList_sample <- map_dfr(
+#   1:n_iterations,
+#   ~sample_and_count_unique_pollinators(
+#     top_plants_external,
+#     predicted_interactions_filtered,
+#     "external",
+#     total_pollinators_by_region,
+#     iter = .x
+#   )
+# )
+# 
+# message("Processing random selections...")
+# random_sample <- map_dfr(
+#   1:n_iterations,
+#   ~sample_and_count_unique_pollinators(
+#     random_plants_prepList,
+#     predicted_interactions_filtered,
+#     "random",
+#     total_pollinators_by_region,
+#     iter = .x
+#   )
+# )
+# 
+# #### Combine all plant selection results ####
+# message("Combining all results...")
+# 
+# plants_selected <- bind_rows(
+#   externalList_sample,
+#   group_samples_list$all_pollinators,
+#   group_samples_list$bees,
+#   group_samples_list$butterflies,
+#   group_samples_list$hoverflies,
+#   group_samples_list$moths,
+#   group_samples_list_raw_metaweb$all_pollinators,
+#   group_samples_list_raw_metaweb$bees,
+#   group_samples_list_raw_metaweb$butterflies,
+#   group_samples_list_raw_metaweb$hoverflies,
+#   group_samples_list_raw_metaweb$moths,
+#   random_sample
+# )
+# 
+# plants_selected <- bind_rows(
+#   plants_selected,
+#   complementary_results %>%
+#     mutate(iteration = 0) %>%
+#     rename(dataset = selection_method)
+# ) %>%
+#   mutate(dummy_ext  = ifelse(dataset == "external", 1, 0),
+#          dummy_pred = ifelse(dataset != "external", 1, 0),
+#          P2_region     = if_else(is.na(P2_region), "None", P2_region),
+#          xerces_region = if_else(is.na(xerces_region), "None", xerces_region)) %>%
+#   rename(method = dataset)
+# 
+# saveRDS(plants_selected, "Temp/plants_selected.rds")
 
 plants_selected <- readRDS("Temp/plants_selected.rds")
 
@@ -753,158 +753,148 @@ interactions_nectar_observed <- interactions_nectar %>%
   left_join(unique(checklist_cleaned[, c("genus_species", "taxon")]),
             by = join_by("sourceTaxonName_harm" == "genus_species")) %>%
   rename(sourceTaxonType = taxon)
-
-complementary_results_rawCompare <- map_dfr(unique_jepcodes, function(jepcode) {
-  message(paste("Processing region:", jepcode))
-  results_list <- list()
-
-  for (group in c("all", "bees", "butterflies", "hoverflies", "moths")) {
-    message(paste("  Finding complementary plants for:", group))
-    region_data <- data.frame(JEPCODE = jepcode)
-
-    best_plants <- find_complementary_plants(
-      region_data     = region_data,
-      interactions_df = predicted_interactions_filtered,
-      totals_df       = total_pollinators_by_region,
-      target_group    = group,
-      n_plants        = 10,
-      n_generations   = 100,
-      population_size = 200,
-      mutation_rate   = 0.1
-    )
-
-    plants_df <- data.frame(JEPCODE = jepcode, targetTaxonName_harm = best_plants)
-
-    plants_with_interactions <- plants_df %>%
-      left_join(interactions_nectar_observed,
-                by = "targetTaxonName_harm",
-                relationship = "many-to-many")
-
-    region_pols <- sp_by_region %>%
-      filter(JEPCODE == jepcode) %>%
-      dplyr::select(genus_species) %>%
-      distinct()
-
-    plants_with_interactions <- plants_with_interactions %>%
-      inner_join(region_pols, by = c("sourceTaxonName_harm" = "genus_species"))
-
-    result <- plants_with_interactions %>%
-      summarise(
-        JEPCODE              = first(JEPCODE),
-        selection_method     = paste0("complementary_", group),
-        n_unique_pollinators = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
-        n_unique_bees        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
-        n_unique_hoverflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
-        n_unique_moths       = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
-        n_unique_butterflies = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE)
-      )
-
-    results_list[[group]] <- result
-  }
-
-  bind_rows(results_list)
-}) %>%
-  left_join(total_pollinators_by_region, by = "JEPCODE") %>%
-  mutate(
-    pct_pollinators = (n_unique_pollinators / total_pollinators) * 100,
-    pct_bees        = (n_unique_bees / total_bees) * 100,
-    pct_hoverflies  = (n_unique_hoverflies / total_hoverflies) * 100,
-    pct_moths       = (n_unique_moths / total_moths) * 100,
-    pct_butterflies = (n_unique_butterflies / total_butterflies) * 100
-  )
-
-group_samples_list_rawCompare <- list()
-
-for (group_name in names(top_plants_by_group)) {
-  message(paste("Processing", group_name, "top plants..."))
-  group_samples_list_rawCompare[[group_name]] <- map_dfr(
-    1:n_iterations,
-    ~sample_and_count_unique_pollinators(
-      top_plants_by_group[[group_name]],
-      interactions_nectar_observed,
-      paste0("top_", group_name),
-      total_pollinators_by_region,
-      iter = .x,
-      use_spatial = FALSE,
-      sp_by_region_df = sp_by_region
-    )
-  )
-}
-
-group_samples_list_raw_metaweb_rawCompare <- list()
-
-for (group_name in names(top_plants_by_group)) {
-  message(paste("Processing", group_name, "top plants..."))
-  group_samples_list_raw_metaweb_rawCompare[[group_name]] <- map_dfr(
-    1:n_iterations,
-    ~sample_and_count_unique_pollinators(
-      top_plants_by_group_raw_metaweb[[group_name]],
-      interactions_nectar_observed,
-      paste0("top_", group_name, "_raw_metaweb"),
-      total_pollinators_by_region,
-      iter = .x,
-      use_spatial = FALSE,
-      sp_by_region_df = sp_by_region
-    )
-  )
-}
-
-message("Processing external lists (raw compare)...")
-externalList_sample_rawCompare <- map_dfr(
-  1:n_iterations,
-  ~sample_and_count_unique_pollinators(
-    top_plants_external,
-    interactions_nectar_observed,
-    "external",
-    total_pollinators_by_region,
-    iter = .x,
-    use_spatial = FALSE,
-    sp_by_region_df = sp_by_region
-  )
-)
-
-message("Processing random selections (raw compare)...")
-random_sample_rawCompare <- map_dfr(
-  1:n_iterations,
-  ~sample_and_count_unique_pollinators(
-    random_plants_prepList,
-    interactions_nectar_observed,
-    "random",
-    total_pollinators_by_region,
-    iter = .x,
-    use_spatial = FALSE,
-    sp_by_region_df = sp_by_region
-  )
-)
-
-plants_selected_rawCompare <- bind_rows(
-  externalList_sample_rawCompare,
-  group_samples_list_rawCompare$all_pollinators,
-  group_samples_list_rawCompare$bees,
-  group_samples_list_rawCompare$butterflies,
-  group_samples_list_rawCompare$hoverflies,
-  group_samples_list_rawCompare$moths,
-  group_samples_list_raw_metaweb_rawCompare$all_pollinators,
-  group_samples_list_raw_metaweb_rawCompare$bees,
-  group_samples_list_raw_metaweb_rawCompare$butterflies,
-  group_samples_list_raw_metaweb_rawCompare$hoverflies,
-  group_samples_list_raw_metaweb_rawCompare$moths,
-  random_sample_rawCompare
-)
-
-plants_selected_rawCompare <- bind_rows(
-  plants_selected_rawCompare,
-  complementary_results_rawCompare %>%
-    mutate(iteration = 0) %>%
-    rename(dataset = selection_method)
-) %>%
-  mutate(dummy_ext  = ifelse(dataset == "external", 1, 0),
-         dummy_pred = ifelse(dataset != "external", 1, 0),
-         P2_region     = if_else(is.na(P2_region), "None", P2_region),
-         xerces_region = if_else(is.na(xerces_region), "None", xerces_region)) %>%
-  rename(method = dataset)
-
-saveRDS(plants_selected_rawCompare, "Temp/plants_selected_rawCompare.rds")
+# complementary_results_rawCompare <- map_dfr(unique_jepcodes, function(jepcode) {
+#   message(paste("Processing region:", jepcode))
+#   results_list <- list()
+#   
+#   for (group in c("all", "bees", "butterflies", "hoverflies", "moths")) {
+#     message(paste("  Finding complementary plants for:", group))
+#     region_data <- data.frame(JEPCODE = jepcode)
+#     
+#     best_plants <- find_complementary_plants(
+#       region_data     = region_data,
+#       interactions_df = predicted_interactions_filtered,
+#       totals_df       = total_pollinators_by_region,
+#       target_group    = group,
+#       n_plants        = 10,
+#       n_generations   = 100,
+#       population_size = 200,
+#       mutation_rate   = 0.1
+#     )
+#     
+#     plants_df <- data.frame(JEPCODE = jepcode, targetTaxonName_harm = best_plants)
+#     
+#     plants_with_interactions <- plants_df %>%
+#       left_join(interactions_nectar_observed,
+#                 by = "targetTaxonName_harm",
+#                 relationship = "many-to-many")
+#     
+#     region_pols <- sp_by_region %>%
+#       filter(JEPCODE == jepcode) %>%
+#       dplyr::select(genus_species) %>%
+#       distinct()
+#     
+#     plants_with_interactions <- plants_with_interactions %>%
+#       inner_join(region_pols, by = c("sourceTaxonName_harm" = "genus_species"))
+#     
+#     result <- plants_with_interactions %>%
+#       summarise(
+#         JEPCODE              = first(JEPCODE),
+#         selection_method     = paste0("complementary_", group),
+#         n_unique_pollinators = n_distinct(sourceTaxonName_harm, na.rm = TRUE),
+#         n_unique_bees        = n_distinct(sourceTaxonName_harm[sourceTaxonType == "bees"], na.rm = TRUE),
+#         n_unique_hoverflies  = n_distinct(sourceTaxonName_harm[sourceTaxonType == "hoverflies"], na.rm = TRUE),
+#         n_unique_moths       = n_distinct(sourceTaxonName_harm[sourceTaxonType == "moths"], na.rm = TRUE),
+#         n_unique_butterflies = n_distinct(sourceTaxonName_harm[sourceTaxonType == "butterflies"], na.rm = TRUE)
+#       )
+#     
+#     results_list[[group]] <- result
+#   }
+#   
+#   bind_rows(results_list)
+# }) %>%
+#   left_join(total_pollinators_by_region, by = "JEPCODE") %>%
+#   mutate(
+#     pct_pollinators = (n_unique_pollinators / total_pollinators) * 100,
+#     pct_bees        = (n_unique_bees / total_bees) * 100,
+#     pct_hoverflies  = (n_unique_hoverflies / total_hoverflies) * 100,
+#     pct_moths       = (n_unique_moths / total_moths) * 100,
+#     pct_butterflies = (n_unique_butterflies / total_butterflies) * 100
+#   )
+# group_samples_list_rawCompare <- list()
+# for (group_name in names(top_plants_by_group)) {
+#   message(paste("Processing", group_name, "top plants..."))
+#   group_samples_list_rawCompare[[group_name]] <- map_dfr(
+#     1:n_iterations,
+#     ~sample_and_count_unique_pollinators(
+#       top_plants_by_group[[group_name]],
+#       interactions_nectar_observed,
+#       paste0("top_", group_name),
+#       total_pollinators_by_region,
+#       iter = .x,
+#       use_spatial = FALSE,
+#       sp_by_region_df = sp_by_region
+#     )
+#   )
+# }
+# group_samples_list_raw_metaweb_rawCompare <- list()
+# for (group_name in names(top_plants_by_group)) {
+#   message(paste("Processing", group_name, "top plants..."))
+#   group_samples_list_raw_metaweb_rawCompare[[group_name]] <- map_dfr(
+#     1:n_iterations,
+#     ~sample_and_count_unique_pollinators(
+#       top_plants_by_group_raw_metaweb[[group_name]],
+#       interactions_nectar_observed,
+#       paste0("top_", group_name, "_raw_metaweb"),
+#       total_pollinators_by_region,
+#       iter = .x,
+#       use_spatial = FALSE,
+#       sp_by_region_df = sp_by_region
+#     )
+#   )
+# }
+# message("Processing external lists (raw compare)...")
+# externalList_sample_rawCompare <- map_dfr(
+#   1:n_iterations,
+#   ~sample_and_count_unique_pollinators(
+#     top_plants_external,
+#     interactions_nectar_observed,
+#     "external",
+#     total_pollinators_by_region,
+#     iter = .x,
+#     use_spatial = FALSE,
+#     sp_by_region_df = sp_by_region
+#   )
+# )
+# message("Processing random selections (raw compare)...")
+# random_sample_rawCompare <- map_dfr(
+#   1:n_iterations,
+#   ~sample_and_count_unique_pollinators(
+#     random_plants_prepList,
+#     interactions_nectar_observed,
+#     "random",
+#     total_pollinators_by_region,
+#     iter = .x,
+#     use_spatial = FALSE,
+#     sp_by_region_df = sp_by_region
+#   )
+# )
+# plants_selected_rawCompare <- bind_rows(
+#   externalList_sample_rawCompare,
+#   group_samples_list_rawCompare$all_pollinators,
+#   group_samples_list_rawCompare$bees,
+#   group_samples_list_rawCompare$butterflies,
+#   group_samples_list_rawCompare$hoverflies,
+#   group_samples_list_rawCompare$moths,
+#   group_samples_list_raw_metaweb_rawCompare$all_pollinators,
+#   group_samples_list_raw_metaweb_rawCompare$bees,
+#   group_samples_list_raw_metaweb_rawCompare$butterflies,
+#   group_samples_list_raw_metaweb_rawCompare$hoverflies,
+#   group_samples_list_raw_metaweb_rawCompare$moths,
+#   random_sample_rawCompare
+# )
+# plants_selected_rawCompare <- bind_rows(
+#   plants_selected_rawCompare,
+#   complementary_results_rawCompare %>%
+#     mutate(iteration = 0) %>%
+#     rename(dataset = selection_method)
+# ) %>%
+#   mutate(dummy_ext  = ifelse(dataset == "external", 1, 0),
+#          dummy_pred = ifelse(dataset != "external", 1, 0),
+#          P2_region     = if_else(is.na(P2_region), "None", P2_region),
+#          xerces_region = if_else(is.na(xerces_region), "None", xerces_region)) %>%
+#   rename(method = dataset)
+# saveRDS(plants_selected_rawCompare, "Temp/plants_selected_rawCompare.rds")
 
 plants_selected_rawCompare <- readRDS("Temp/plants_selected_rawCompare.rds")
 
@@ -991,7 +981,7 @@ fit_model <- function(spec) {
     seed    = 123,
     refresh = 100,
     silent  = 0
-  )
+    )
   saveRDS(model, spec$output)
   cat("Saved model:", spec$output, "\n")
   return(spec$output)
@@ -1031,14 +1021,14 @@ plants_selected_rawCompare <- readRDS("Temp/plants_selected_rawCompare.rds")
 extract_method_effects <- function(model, taxa_name, methods_to_extract) {
   # Get posterior draws
   post_draws <- as_draws_df(model)
-  
+
   # Extract the specific method coefficients
   method_cols <- paste0("b_", methods_to_extract)
-  
+
   method_draws <- post_draws %>%
     as.data.frame() %>%
     dplyr::select(all_of(method_cols))
-  
+
   # Calculate mean and credible intervals in logit space, then transform
   fixed_effects <- method_draws %>%
     summarise(across(everything(), list(
@@ -1063,7 +1053,7 @@ extract_method_effects <- function(model, taxa_name, methods_to_extract) {
       ymin = lower,
       ymax = upper
     )
-  
+
   return(fixed_effects)
 }
 
@@ -1647,14 +1637,14 @@ brm_compare_moths <- readRDS("Data_Clean/Statistics/revision/brm_compare_moths_r
 extract_method_effects <- function(model, taxa_name, methods_to_extract) {
   # Get posterior draws
   post_draws <- as_draws_df(model)
-  
+
   # Extract the specific method coefficients
   method_cols <- paste0("b_", methods_to_extract)
-  
+
   method_draws <- post_draws %>%
     as.data.frame() %>%
     dplyr::select(all_of(method_cols))
-  
+
   # Calculate mean and credible intervals in logit space, then transform
   fixed_effects <- method_draws %>%
     summarise(across(everything(), list(
@@ -1679,7 +1669,7 @@ extract_method_effects <- function(model, taxa_name, methods_to_extract) {
       ymin = lower,
       ymax = upper
     )
-  
+
   return(fixed_effects)
 }
 

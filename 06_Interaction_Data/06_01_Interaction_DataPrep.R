@@ -22,30 +22,30 @@ gnverifier_path <- ""
 # Last downloaded Nov 18, 2025
 
 # Extract the desired data
-script_lines <- c(
-  "#!/bin/bash",
-  "",
-  "DIR=\"Data_Raw/Interactions/globi\"",
-  "cd \"$DIR\" || { echo \"Failed to cd to $DIR\"; exit 1; }",
-  "",
-  "echo \"Processing large file with parallel decompression...\"",
-  "",
-  "# Use pigz for parallel decompression (much faster than gzcat)",
-  "# Word boundaries ensure exact matches",
-  "pattern='\\<(Andrenidae|Apidae|Colletidae|Halictidae|Megachilidae|Melittidae|Stenotritidae|Syrphidae|Lepidoptera|Trochilidae)\\>'",
-  "",
-  "outfile=\"globi_filtered_unique.tsv\"",
-  "",
-  "echo \"Step 1: Extracting header...\"",
-  "pigz -dc -p 4 interactions.tsv.gz | head -n 1 > \"$outfile\"",
-  "",
-  "echo \"Step 2: Filtering data (this will take several minutes)...\"",
-  "pigz -dc -p 4 interactions.tsv.gz | tail -n +2 | grep -E \"$pattern\" | sort -u -S 2G --parallel=4 >> \"$outfile\"",
-  "",
-  "echo \"Done!\"",
-  "echo \"Total lines (including header):\" $(wc -l < \"$outfile\")",
-  "echo \"File size:\" $(ls -lh \"$outfile\" | awk '{print $5}')"
-)
+# script_lines <- c(
+#   "#!/bin/bash",
+#   "",
+#   "DIR=\"Data_Raw/Interactions/globi\"",
+#   "cd \"$DIR\" || { echo \"Failed to cd to $DIR\"; exit 1; }",
+#   "",
+#   "echo \"Processing large file with parallel decompression...\"",
+#   "",
+#   "# Use pigz for parallel decompression (much faster than gzcat)",
+#   "# Word boundaries ensure exact matches",
+#   "pattern='\\<(Andrenidae|Apidae|Colletidae|Halictidae|Megachilidae|Melittidae|Stenotritidae|Syrphidae|Lepidoptera|Trochilidae)\\>'",
+#   "",
+#   "outfile=\"globi_filtered_unique.tsv\"",
+#   "",
+#   "echo \"Step 1: Extracting header...\"",
+#   "pigz -dc -p 4 interactions.tsv.gz | head -n 1 > \"$outfile\"",
+#   "",
+#   "echo \"Step 2: Filtering data (this will take several minutes)...\"",
+#   "pigz -dc -p 4 interactions.tsv.gz | tail -n +2 | grep -E \"$pattern\" | sort -u -S 2G --parallel=4 >> \"$outfile\"",
+#   "",
+#   "echo \"Done!\"",
+#   "echo \"Total lines (including header):\" $(wc -l < \"$outfile\")",
+#   "echo \"File size:\" $(ls -lh \"$outfile\" | awk '{print $5}')"
+# )
 
 script_path <- tempfile(fileext = ".sh")
 writeLines(script_lines, script_path)
@@ -96,7 +96,7 @@ taxa_tally <- tibble(
 
 #take only needed columns and remove duplicates
 globi = globi %>%
-  select(
+  dplyr::select(
     sourceTaxonName,
     sourceTaxonRank,
     sourceTaxonSpeciesName,
@@ -191,7 +191,7 @@ hosts = hosts %>%
     targetTaxonGenusName = Hostplant.Genus, 
     localityName = Location
   ) %>%
-  select(
+  dplyr::select(
     sourceTaxonName,
     sourceTaxonFamilyName,
     sourceTaxonGenusName,
@@ -226,7 +226,7 @@ caldwell <- caldwell %>%
       TRUE ~ interactionTypeName
     )
   ) %>%
-  select(-type) %>%
+  dplyr::select(-type) %>%
   distinct()
 
 #add locality name
@@ -272,7 +272,7 @@ combined_records <- do.call(bind_rows, records_list)
 #Clean records
 
 dl_cleaning = combined_records %>%
-  select(
+  dplyr::select(
     
     recordScientificName, #pollinator species
     
@@ -309,7 +309,7 @@ dl_cleaning = combined_records %>%
     countyClean = coalesce(county, COUNTYNAME, County, County.other)
   ) %>%
   
-  select(higherOrderClean, higherFamilyClean, higherClean, lowerFamilyClean, lowerClean, latitudeClean, longitudeClean, countryClean, stateClean, countyClean)
+  dplyr::select(higherOrderClean, higherFamilyClean, higherClean, lowerFamilyClean, lowerClean, latitudeClean, longitudeClean, countryClean, stateClean, countyClean)
 
 #combine country, state, county into localityName column
 dl_cleaning <- dl_cleaning %>%
@@ -351,7 +351,7 @@ bigbook = bigbook %>%
     sourceTaxonName = higher,
     targetTaxonName = lower
   ) %>%
-  select(-X) %>%
+  dplyr::select(-X) %>%
   distinct()
 
 #for now leaving collectsPollenOf as separate interaction type
@@ -387,7 +387,7 @@ simon <- simon %>%
     targetTaxonName = Scientific.Name.Plant,
     localityName = Location
   ) %>%
-  select (
+  dplyr::select (
     sourceTaxonName,
     sourceTaxonFamilyName,
     targetTaxonFamilyName,
@@ -648,11 +648,11 @@ pollinators = read.csv("Data_Raw/Interactions/croppol/CropPol_sampling_data.csv"
 # select joining columns (`study_id` and `site_id`) and column of interest and
 # get distinct rows
 crops_slim <- crops %>%
-  select(study_id, site_id, crop, latitude, longitude) %>%
+  dplyr::select(study_id, site_id, crop, latitude, longitude) %>%
   distinct()
 
 pollinators_slim <- pollinators %>%
-  select(study_id, site_id, pollinator) %>%
+  dplyr::select(study_id, site_id, pollinator) %>%
   distinct()
 
 # join columns of interest 
@@ -709,7 +709,7 @@ crop_names <- crop_names %>%
   ) %>%
   # Apply manual fixes where provided
   mutate(harmonized = ifelse(!is.na(latin_new) & latin_new != "", latin_new, harmonized)) %>%
-  select(original, harmonized, common) %>%
+  dplyr::select(original, harmonized, common) %>%
   distinct()
 
 #### Join Interactions ####
@@ -846,9 +846,9 @@ interactions_harm <- interactions %>%
 
 # When plant is a crop, use crop harmonized name
 interactions_harm <- interactions_harm %>%
-  left_join(crop_names %>% select(original, harmonized), by = c("targetTaxonName_clean" = "original")) %>%
+  left_join(crop_names %>% dplyr::select(original, harmonized), by = c("targetTaxonName_clean" = "original")) %>%
   mutate(targetTaxonName_harm = if_else(!is.na(harmonized), harmonized, targetTaxonName_harm)) %>%
-  select(-harmonized)
+  dplyr::select(-harmonized)
 
 # Remove rows where harmonization did not yield a match
 interactions_harm <- interactions_harm %>%
@@ -946,7 +946,7 @@ ints = read.csv("Temp/ints_all_clean.csv")
 
 # Remove TaxonomicStatus.x and TaxonomicStatus.y
 ints <- ints %>%
-  select(-c(TaxonomicStatus.x, TaxonomicStatus.y))
+  dplyr::select(-c(TaxonomicStatus.x, TaxonomicStatus.y))
 
 # Clean decimalLatitude and decimalLongitude
 bad_lat <- grepl("^[NSEWnsew]", ints$decimalLatitude)
@@ -1134,7 +1134,7 @@ hum_keep = c("Calypte anna",
 
 hum = sdm_data %>%
   filter(taxon == "hummingbirds") %>%
-  select(species, species_full) %>%
+  dplyr::select(species, species_full) %>%
   distinct()
 
 # species not in hum_keep
@@ -1183,7 +1183,7 @@ ints_clean_slim <- ints_clean %>%
   distinct()
 
 ints_clean_withCrops_slim <- ints_clean_withCrops %>%
-  select(
+  dplyr::select(
     higherGenus, sourceTaxonName_harm, interactionTypeName,
     lowerGenus, targetTaxonName_harm,
     decimalLatitude, decimalLongitude, localityName, isCrop, cropCommonName
@@ -1204,22 +1204,22 @@ write.csv(ints_clean_withCrops_slim, "Data_Clean/Interactions/ints_final_clean_w
 # int datasets filtered
 globi_ints <- ints_clean_withCrops %>%
   filter(source == "globi") %>%
-  select(higherGenus, sourceTaxonName_harm, interactionTypeName,
+  dplyr::select(higherGenus, sourceTaxonName_harm, interactionTypeName,
          lowerGenus, targetTaxonName_harm) %>%
   unique()
 
 # species level
 nonglobi_ints <- ints_clean_withCrops %>%
   filter(source != "globi") %>%
-  select(higherGenus, sourceTaxonName_harm, interactionTypeName,
+  dplyr::select(higherGenus, sourceTaxonName_harm, interactionTypeName,
          lowerGenus, targetTaxonName_harm) %>%
   unique()
 
 # compute shared/unique counts and percentages
 compare_interactions <- function(df1, df2, cols, label = "") {
   
-  set1 <- df1 %>% select(all_of(cols)) %>% distinct()
-  set2 <- df2 %>% select(all_of(cols)) %>% distinct()
+  set1 <- df1 %>% dplyr::select(all_of(cols)) %>% distinct()
+  set2 <- df2 %>% dplyr::select(all_of(cols)) %>% distinct()
   
   shared     <- dplyr::intersect(set1, set2)
   unique_1   <- dplyr::setdiff(set1, set2)
@@ -1259,12 +1259,12 @@ species_comparison <- compare_interactions(
 # genus level
 genus_globi_ints <- ints_clean_withCrops %>%
   filter(source == "globi") %>%
-  select(higherGenus, interactionTypeName, lowerGenus) %>%
+  dplyr::select(higherGenus, interactionTypeName, lowerGenus) %>%
   unique()
 
 genus_nonglobi_ints <- ints_clean_withCrops %>%
   filter(source != "globi") %>%
-  select(higherGenus, interactionTypeName, lowerGenus) %>%
+  dplyr::select(higherGenus, interactionTypeName, lowerGenus) %>%
   unique()
 
 genus_cols <- c("higherGenus", "interactionTypeName", "lowerGenus")
@@ -1279,5 +1279,3 @@ genus_comparison <- compare_interactions(
 overlap_summary <- bind_rows(species_comparison, genus_comparison)
 overlap_summary
 
-
-# genus only level

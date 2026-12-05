@@ -248,8 +248,7 @@ plot_pollinator_support <- function(pollinator_data, ecoregion_name) {
     "Bees" = "#FFCC00",
     "Butterflies" = "#E69190",
     "Moths" = "#BD9ECD",
-    "Hoverflies" = "#F76700",
-    "Hummingbirds" = "#52A273"
+    "Hoverflies" = "#F76700"
   )
   
   ggplot(pollinator_data) +
@@ -364,8 +363,7 @@ taxon_colors <- c(
   "Bees" = "#FFCC00",
   "Butterflies" = "#E69190",
   "Moths" = "#BD9ECD",
-  "Hoverflies" = "#F76700",
-  "Hummingbirds" = "#52A273"
+  "Hoverflies" = "#F76700"
 )
 
 plot_taxon_pie <- function(data) {

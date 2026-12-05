@@ -1,6 +1,3 @@
-## Estimate phenometrics using skewed Von Mises distribution
-## Relies on characterization of skewed Von Mises distribution by Ahsanullah1 and Anis (2019) in https://www.aligarhjournalstatistics.com/issues/ajs-v-39-2019/2-mza-ma.pdf
-
 #### Circular pheno functions ####
 # Function to convert day of year to radians
 doy_to_radians <- function(doy, year_length = 365) {
@@ -76,8 +73,8 @@ fit_skewed_von_mises <- function(theta_data, control = list()) {
     
     # Get initial parameter estimates from standard von Mises
     circ_data <- circular::circular(theta_data)
-    mu0 <- as.numeric(circular::mean(circ_data))
-    kappa0 <- circular::est.kappa(circ_data)
+    mu0 <- as.numeric(circular::mean.circular(circ_data))
+    kappa0 <- CircStats::est.kappa(circ_data)
     
     # Cap kappa at 500
     kappa0 <- min(kappa0, 500)

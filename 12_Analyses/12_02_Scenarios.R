@@ -704,7 +704,7 @@ find_topMix_oligoleges <- function(ecoregion,
                                    oligoleges_pol,
                                    sp_by_region,
                                    optimization_mode = "oligolectic",
-                                   n_generations = 100, 
+                                   n_generations = 200, 
                                    population_size = 200,
                                    mutation_rate = 0.1) {
   
@@ -1124,7 +1124,7 @@ scenario2_results_list_allPols <- mclapply(unique(ecoregions$JEPCODE), function(
     ecoregion, 
     interaction_data_subset = filter(predicted_interactions, interactionTypeName == "visitsFlowersOf"),
     candidate_plants = unique(plantCandidates_scenario2$genus_species_harm),
-    all_pollinators = unique(checklist_cleaned["taxon" != "plants",]$scientificName),
+    all_pollinators = unique(checklist_cleaned$scientificName[checklist_cleaned$taxon != "plants"]),    
     checklist = checklist_cleaned,
     n_plants = n_plants,
     oligoleges_pol = oligoleges_CA,
@@ -1346,7 +1346,7 @@ find_topMix_butterfly <- function(ecoregion,
                                   focal_pollinators, 
                                   n_plants,
                                   checklist,
-                                  n_generations = 100,
+                                  n_generations = 200,
                                   population_size = 200,
                                   mutation_rate = 0.1) {
   
@@ -1675,8 +1675,8 @@ scenario3_results <- do.call(rbind, mclapply(unique(ecoregions$JEPCODE), functio
     focal_pollinators = butterflies_declining_SW_list,
     n_plants = n_plants,
     checklist = checklist_cleaned,
-    n_generations = 100,
-    population_size = 500,
+    n_generations = 200,
+    population_size = 200,
     mutation_rate = 0.1
   )
 },
@@ -1907,18 +1907,36 @@ scenario3_random_summary <- scenario3_random_results %>%
   group_by(ecoregion) %>%
   summarise(
     mean_butterflies_supported = mean(butterflies_supported, na.rm = TRUE),
-    mean_both_interactions = mean(n_both_interactions, na.rm = TRUE),
-    mean_host_only = mean(n_host_only, na.rm = TRUE),
-    mean_nectar_only = mean(n_nectar_only, na.rm = TRUE),
+    mean_both_interactions     = mean(n_both_interactions, na.rm = TRUE),
+    mean_host_only             = mean(n_host_only, na.rm = TRUE),
+    mean_nectar_only           = mean(n_nectar_only, na.rm = TRUE),
+    
     sd_butterflies_supported = sd(butterflies_supported, na.rm = TRUE),
-    sd_both_interactions = sd(n_both_interactions, na.rm = TRUE),
-    sd_host_only = sd(n_host_only, na.rm = TRUE),
-    sd_nectar_only = sd(n_nectar_only, na.rm = TRUE),
-    n_iterations = n()
+    sd_both_interactions     = sd(n_both_interactions, na.rm = TRUE),
+    sd_host_only             = sd(n_host_only, na.rm = TRUE),
+    sd_nectar_only           = sd(n_nectar_only, na.rm = TRUE),
+    
+    n_iterations = n(),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    se_butterflies_supported = sd_butterflies_supported / sqrt(n_iterations),
+    se_both_interactions     = sd_both_interactions / sqrt(n_iterations),
+    se_host_only             = sd_host_only / sqrt(n_iterations),
+    se_nectar_only           = sd_nectar_only / sqrt(n_iterations),
+    
+    ci_lower_butterflies_supported = mean_butterflies_supported - 1.96 * se_butterflies_supported,
+    ci_upper_butterflies_supported = mean_butterflies_supported + 1.96 * se_butterflies_supported,
+    ci_lower_both_interactions     = mean_both_interactions - 1.96 * se_both_interactions,
+    ci_upper_both_interactions     = mean_both_interactions + 1.96 * se_both_interactions,
+    ci_lower_host_only             = mean_host_only - 1.96 * se_host_only,
+    ci_upper_host_only             = mean_host_only + 1.96 * se_host_only,
+    ci_lower_nectar_only           = mean_nectar_only - 1.96 * se_nectar_only,
+    ci_upper_nectar_only           = mean_nectar_only + 1.96 * se_nectar_only
   )
 
 # View the summary
-print(scenario3_random_summary)
+print(scenario3_random_summary, width = Inf)
 
 # Save
 write.csv(scenario3_results[,1:7], "Data_Clean/Scenario_Results/Scenario3_opt.csv")

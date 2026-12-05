@@ -1,0 +1,26 @@
+#### Create Project Directories ####
+for (d in c("Temp",
+            "Tables",
+            "Figures",
+            "Figures",
+            "Data_Calscape",
+            "Data_Calscape/Companion_Plants",
+            "Data_Calscape/Crop_Support",
+            "Data_Calscape/Interactions",
+            "Data_Calscape/Phenology",
+            "Data_Calscape/Species_Checklists",
+            "Data_Clean",
+            "Data_Clean/Analyses",
+            "Data_Clean/Graph_Embedding",
+            "Data_Clean/Phylogeny",
+            "Data_Clean/Results_Long",
+            "Data_Clean/Interactions",
+            "Data_Clean/Occurrences",
+            "Data_Clean/Phenology",
+            "Data_Clean/Scenario_Results",
+            "Data_Clean/SDMs",
+            "Data_Clean/Species_Checklists",
+            "Data_Clean/Statistics",
+            "Data_Clean/Validation",)) {
+  dir.create(d, recursive = TRUE, showWarnings = FALSE)
+}
